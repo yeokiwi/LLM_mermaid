@@ -31,7 +31,19 @@ program
   )
   .option(
     '--provider <provider>',
-    'LLM provider: claude|openai (auto-detected from env if omitted)'
+    'LLM provider: claude|openai|<any> — use with --base-url for OpenAI-compatible endpoints (auto-detected from env if omitted)'
+  )
+  .option(
+    '--base-url <url>',
+    'Base URL for an OpenAI-compatible API (e.g. http://localhost:11434/v1 for Ollama)'
+  )
+  .option(
+    '--model <name>',
+    'Model name to use (overrides LLM_MODEL env var)'
+  )
+  .option(
+    '--api-key <key>',
+    'API key (overrides LLM_API_KEY / OPENAI_API_KEY env vars)'
   );
 
 program.parse(process.argv);
@@ -60,7 +72,17 @@ async function main() {
       process.exit(1);
     }
 
-    const provider = opts.provider || detectProvider();
+    const provider = opts.provider || detectProvider(opts.baseUrl);
+
+    const llmOptions = {
+      provider,
+      baseURL: opts.baseUrl || process.env.LLM_BASE_URL,
+      apiKey:  opts.apiKey,
+      model:   opts.model || process.env.LLM_MODEL,
+    };
+
+    const modelLabel = llmOptions.model || (provider === 'claude' ? 'claude-sonnet-4-6' : 'gpt-4o');
+    const endpointLabel = llmOptions.baseURL ? ` @ ${llmOptions.baseURL}` : '';
 
     let diagramText;
     let outputLabel;
@@ -69,18 +91,18 @@ async function main() {
       const fileData = readSingleFile(opts.file);
       outputLabel = path.basename(fileData.filePath, path.extname(fileData.filePath));
       console.error(`[llm-mermaid] Analyzing: ${fileData.fileName} (${fileData.language})`);
-      console.error(`[llm-mermaid] Provider: ${provider} | Diagram type: ${opts.type}`);
+      console.error(`[llm-mermaid] Provider: ${provider} | Model: ${modelLabel}${endpointLabel} | Diagram type: ${opts.type}`);
 
       const { systemPrompt, userMessage } = buildPrompt(fileData, opts.type);
-      diagramText = await generateDiagram(systemPrompt, userMessage, provider);
+      diagramText = await generateDiagram(systemPrompt, userMessage, llmOptions);
     } else {
       const files = readFolder(opts.folder);
       outputLabel = path.basename(path.resolve(opts.folder));
       console.error(`[llm-mermaid] Analyzing ${files.length} file(s) in: ${opts.folder}`);
-      console.error(`[llm-mermaid] Provider: ${provider} | Diagram type: ${opts.type}`);
+      console.error(`[llm-mermaid] Provider: ${provider} | Model: ${modelLabel}${endpointLabel} | Diagram type: ${opts.type}`);
 
       const { systemPrompt, userMessage } = buildPrompt(files, opts.type);
-      diagramText = await generateDiagram(systemPrompt, userMessage, provider);
+      diagramText = await generateDiagram(systemPrompt, userMessage, llmOptions);
     }
 
     const outputPath = writeOutput(diagramText, opts.output, outputLabel);
@@ -102,13 +124,20 @@ async function main() {
   }
 }
 
-function detectProvider() {
+function detectProvider(cliBaseUrl) {
+  // A custom base URL signals an OpenAI-compatible endpoint.
+  if (cliBaseUrl || process.env.LLM_BASE_URL) return 'openai-compatible';
+  // A generic LLM key without a base URL also implies OpenAI-compatible mode.
+  if (process.env.LLM_API_KEY) return 'openai-compatible';
   if (process.env.ANTHROPIC_API_KEY) return 'claude';
   if (process.env.OPENAI_API_KEY) return 'openai';
   throw new Error(
-    'No LLM API key found in environment.\n' +
-    'Set ANTHROPIC_API_KEY for Claude or OPENAI_API_KEY for OpenAI,\n' +
-    'or specify --provider <claude|openai> with the appropriate key set.'
+    'No LLM API key or base URL found in environment.\n' +
+    'Options:\n' +
+    '  Claude:               export ANTHROPIC_API_KEY=sk-ant-...\n' +
+    '  OpenAI:               export OPENAI_API_KEY=sk-...\n' +
+    '  OpenAI-compatible:    export LLM_BASE_URL=http://localhost:11434/v1\n' +
+    '  Or pass --provider, --api-key, and/or --base-url flags.'
   );
 }
 

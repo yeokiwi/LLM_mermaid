@@ -1,6 +1,8 @@
 # LLM Mermaid Diagram Generator
 
-A Node.js CLI tool that uses an LLM (Claude or OpenAI) to analyze source code and generate [Mermaid](https://mermaid.js.org/) diagrams.
+A Node.js CLI tool that uses an LLM to analyze source code and generate [Mermaid](https://mermaid.js.org/) diagrams.
+
+Supports **any OpenAI-compatible API** — including Ollama, LM Studio, Groq, Together AI, Mistral, and more — as well as Anthropic Claude and OpenAI directly.
 
 ## Supported Languages
 
@@ -16,17 +18,26 @@ A Node.js CLI tool that uses an LLM (Claude or OpenAI) to analyze source code an
 ## Setup
 
 ```bash
-# Install dependencies
 npm install
-
-# Set your API key
-export ANTHROPIC_API_KEY=sk-ant-...
-# or
-export OPENAI_API_KEY=sk-...
 ```
 
-> For rendering to SVG/PNG, `@mermaid-js/mermaid-cli` uses Puppeteer (headless Chrome).
-> It is installed with `npm install` but requires a compatible Chromium installation.
+> For rendering to SVG/PNG (`--render`), Puppeteer needs a Chrome browser.
+> Remove the `PUPPETEER_SKIP_DOWNLOAD=true` line from `.npmrc` and re-run `npm install` to download it automatically.
+
+Set your API key or endpoint depending on the provider you want to use:
+
+```bash
+# Anthropic Claude
+export ANTHROPIC_API_KEY=sk-ant-...
+
+# OpenAI
+export OPENAI_API_KEY=sk-...
+
+# OpenAI-compatible (e.g. Ollama running locally)
+export LLM_BASE_URL=http://localhost:11434/v1
+export LLM_MODEL=llama3.2        # model to use
+export LLM_API_KEY=              # leave empty for local providers
+```
 
 ## Usage
 
@@ -55,34 +66,81 @@ Available types: `auto` (default), `flowchart`, `class`, `sequence`
 ### Save output to a file
 
 ```bash
-# Save as a .mmd file (Mermaid syntax)
+# Save as a .mmd file
 node index.js --file main.js --output diagrams/main
 
-# Save to a directory (auto-named)
+# Save into a directory (auto-named)
 node index.js --folder src/ --output diagrams/
 ```
 
 ### Render to SVG or PNG
 
-The `--render` flag requires `--output` to specify a file path.
-
 ```bash
-# Render to SVG (default)
 node index.js --file app.py --output diagrams/app --render
-
-# Render to PNG
 node index.js --folder src/ --output diagrams/src --render --format png
 ```
 
-### Use a specific LLM provider
+---
+
+## OpenAI-Compatible Providers
+
+Any service that exposes an OpenAI-compatible chat completions endpoint works via `--base-url`.
+
+### Ollama (local)
 
 ```bash
-# Use Claude (default when ANTHROPIC_API_KEY is set)
-node index.js --file main.cpp --provider claude
-
-# Use OpenAI GPT-4o
-node index.js --file main.cpp --provider openai
+# Start Ollama first: ollama serve
+node index.js --file main.py \
+  --base-url http://localhost:11434/v1 \
+  --model llama3.2
 ```
+
+### LM Studio (local)
+
+```bash
+# Start LM Studio's local server on port 1234
+node index.js --file main.py \
+  --base-url http://localhost:1234/v1 \
+  --model local-model
+```
+
+### Groq
+
+```bash
+node index.js --file main.py \
+  --base-url https://api.groq.com/openai/v1 \
+  --model llama-3.3-70b-versatile \
+  --api-key $GROQ_API_KEY
+```
+
+### Together AI
+
+```bash
+node index.js --file main.py \
+  --base-url https://api.together.xyz/v1 \
+  --model mistralai/Mixtral-8x7B-Instruct-v0.1 \
+  --api-key $TOGETHER_API_KEY
+```
+
+### Mistral AI
+
+```bash
+node index.js --file main.py \
+  --base-url https://api.mistral.ai/v1 \
+  --model mistral-large-latest \
+  --api-key $MISTRAL_API_KEY
+```
+
+### Any other compatible endpoint
+
+```bash
+node index.js --file main.py \
+  --base-url https://your-endpoint/v1 \
+  --model your-model-name \
+  --api-key your-key
+```
+
+---
 
 ## CLI Reference
 
@@ -94,7 +152,31 @@ node index.js --file main.cpp --provider openai
 | `--output <path>` | stdout | Output `.mmd` file path or directory |
 | `--render` | off | Render to SVG/PNG using mermaid-cli |
 | `--format <format>` | `svg` | Render format: `svg` or `png` |
-| `--provider <provider>` | auto | LLM provider: `claude` or `openai` |
+| `--provider <name>` | auto | LLM provider label: `claude`, `openai`, or any name |
+| `--base-url <url>` | — | Base URL for an OpenAI-compatible API |
+| `--model <name>` | — | Model name (overrides `LLM_MODEL` env var) |
+| `--api-key <key>` | — | API key (overrides `LLM_API_KEY` / `OPENAI_API_KEY`) |
+
+## Environment Variables
+
+| Variable | Description |
+|----------|-------------|
+| `ANTHROPIC_API_KEY` | Anthropic Claude API key |
+| `OPENAI_API_KEY` | OpenAI API key |
+| `LLM_BASE_URL` | Base URL for an OpenAI-compatible endpoint |
+| `LLM_MODEL` | Default model name |
+| `LLM_API_KEY` | API key for an OpenAI-compatible endpoint |
+
+CLI flags take precedence over environment variables.
+
+## Provider Auto-Detection
+
+If `--provider` is not specified, the app detects the provider in this order:
+
+1. `--base-url` flag or `LLM_BASE_URL` env var set → OpenAI-compatible mode
+2. `LLM_API_KEY` env var set → OpenAI-compatible mode
+3. `ANTHROPIC_API_KEY` set → Claude
+4. `OPENAI_API_KEY` set → OpenAI
 
 ## Architecture
 
@@ -103,7 +185,7 @@ index.js              — CLI entry point and orchestration
 src/
   fileReader.js       — Read single files or recursively traverse folders
   promptBuilder.js    — Construct LLM prompts for diagram generation
-  llmClient.js        — Multi-provider LLM wrapper (Claude + OpenAI)
+  llmClient.js        — Multi-provider LLM wrapper (Claude + any OpenAI-compatible API)
   outputHandler.js    — Write .mmd output to stdout or files
   renderer.js         — Render .mmd files to SVG/PNG via mermaid-cli
 ```

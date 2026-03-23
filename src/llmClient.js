@@ -4,30 +4,31 @@
 // Both @anthropic-ai/sdk and openai are CommonJS-compatible.
 
 const DEFAULT_MAX_TOKENS = 4096;
+const DEFAULT_OPENAI_MODEL = 'gpt-4o';
+const DEFAULT_CLAUDE_MODEL = 'claude-sonnet-4-6';
 
 /**
  * Generate a Mermaid diagram using the specified LLM provider.
  *
  * @param {string} systemPrompt
  * @param {string} userMessage
- * @param {'claude'|'openai'} provider
+ * @param {{ provider: string, baseURL?: string, apiKey?: string, model?: string }} options
  * @returns {Promise<string>} Raw Mermaid diagram syntax
  */
-async function generateDiagram(systemPrompt, userMessage, provider) {
+async function generateDiagram(systemPrompt, userMessage, options) {
+  const { provider } = options;
   if (provider === 'claude') {
-    return generateWithClaude(systemPrompt, userMessage);
+    return generateWithClaude(systemPrompt, userMessage, options);
   }
-  if (provider === 'openai') {
-    return generateWithOpenAI(systemPrompt, userMessage);
-  }
-  throw new Error(`Unknown provider: "${provider}". Valid options: claude, openai`);
+  // All other providers (openai, ollama, groq, together, etc.) use the OpenAI-compatible API.
+  return generateWithOpenAICompatible(systemPrompt, userMessage, options);
 }
 
 // ---------------------------------------------------------------------------
-// Claude (Anthropic)
+// Claude (Anthropic) — uses @anthropic-ai/sdk
 // ---------------------------------------------------------------------------
 
-async function generateWithClaude(systemPrompt, userMessage) {
+async function generateWithClaude(systemPrompt, userMessage, options) {
   const apiKey = process.env.ANTHROPIC_API_KEY;
   if (!apiKey) {
     throw new Error(
@@ -36,13 +37,15 @@ async function generateWithClaude(systemPrompt, userMessage) {
     );
   }
 
+  const model = options.model || process.env.LLM_MODEL || DEFAULT_CLAUDE_MODEL;
+
   const Anthropic = require('@anthropic-ai/sdk');
   const client = new Anthropic.default({ apiKey });
 
   let response;
   try {
     response = await client.messages.create({
-      model: 'claude-sonnet-4-6',
+      model,
       max_tokens: DEFAULT_MAX_TOKENS,
       system: systemPrompt,
       messages: [{ role: 'user', content: userMessage }],
@@ -60,25 +63,27 @@ async function generateWithClaude(systemPrompt, userMessage) {
 }
 
 // ---------------------------------------------------------------------------
-// OpenAI
+// OpenAI-compatible — uses the openai SDK with optional custom baseURL.
+// Works with: OpenAI, Ollama, LM Studio, Groq, Together AI, Mistral, etc.
 // ---------------------------------------------------------------------------
 
-async function generateWithOpenAI(systemPrompt, userMessage) {
-  const apiKey = process.env.OPENAI_API_KEY;
-  if (!apiKey) {
-    throw new Error(
-      'OPENAI_API_KEY environment variable is not set.\n' +
-      'Export it with: export OPENAI_API_KEY=sk-...'
-    );
-  }
+async function generateWithOpenAICompatible(systemPrompt, userMessage, options) {
+  const { provider, baseURL } = options;
+
+  const apiKey = resolveApiKey(options, baseURL);
+  const model = options.model || process.env.LLM_MODEL || DEFAULT_OPENAI_MODEL;
 
   const { OpenAI } = require('openai');
-  const client = new OpenAI({ apiKey });
+  const clientOptions = { apiKey };
+  if (baseURL) clientOptions.baseURL = baseURL;
+
+  const client = new OpenAI(clientOptions);
+  const label = provider || 'OpenAI-compatible';
 
   let response;
   try {
     response = await client.chat.completions.create({
-      model: 'gpt-4o',
+      model,
       max_tokens: DEFAULT_MAX_TOKENS,
       messages: [
         { role: 'system', content: systemPrompt },
@@ -86,11 +91,43 @@ async function generateWithOpenAI(systemPrompt, userMessage) {
       ],
     });
   } catch (err) {
-    throw translateApiError(err, 'OpenAI');
+    throw translateApiError(err, label);
   }
 
   const text = response.choices[0]?.message?.content ?? '';
   return cleanDiagramOutput(text);
+}
+
+/**
+ * Resolve the API key for an OpenAI-compatible request.
+ * Order of precedence:
+ *   1. --api-key CLI flag  (options.apiKey)
+ *   2. LLM_API_KEY env var
+ *   3. OPENAI_API_KEY env var (backward compat)
+ *   4. 'local' dummy for localhost endpoints (Ollama / LM Studio ignore the key)
+ */
+function resolveApiKey(options, baseURL) {
+  if (options.apiKey) return options.apiKey;
+  if (process.env.LLM_API_KEY) return process.env.LLM_API_KEY;
+  if (process.env.OPENAI_API_KEY) return process.env.OPENAI_API_KEY;
+
+  // Local endpoints (Ollama, LM Studio) don't authenticate — supply a dummy.
+  if (baseURL && isLocalEndpoint(baseURL)) return 'local';
+
+  throw new Error(
+    'No API key found for OpenAI-compatible provider.\n' +
+    'Set one of: LLM_API_KEY, OPENAI_API_KEY, or use the --api-key flag.\n' +
+    'For local endpoints (Ollama, LM Studio), the key is not required.'
+  );
+}
+
+function isLocalEndpoint(url) {
+  try {
+    const { hostname } = new URL(url);
+    return hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1';
+  } catch {
+    return false;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -103,16 +140,9 @@ async function generateWithOpenAI(systemPrompt, userMessage) {
  */
 function cleanDiagramOutput(text) {
   const trimmed = text.trim();
-
-  // Remove opening ```mermaid or ``` fence
   const fenceOpen = /^```(?:mermaid)?\s*\n?/i;
-  // Remove closing ``` fence
   const fenceClose = /\n?```\s*$/;
-
-  return trimmed
-    .replace(fenceOpen, '')
-    .replace(fenceClose, '')
-    .trim();
+  return trimmed.replace(fenceOpen, '').replace(fenceClose, '').trim();
 }
 
 function translateApiError(err, providerName) {
